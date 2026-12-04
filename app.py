@@ -437,7 +437,7 @@ def recalculate_statement(c, statement_id):
     expected = statement["expected_charges_inr"]
     extracted = round(float(totals["amount"]), 2)
     difference = round(extracted-float(expected), 2) if expected is not None else None
-    status = "matched" if difference is not None and abs(difference) <= 1 else ("needs attention" if difference is not None else "unavailable")
+    status = "matched" if difference == 0 else ("needs attention" if difference is not None else "unavailable")
     c.execute("UPDATE statements SET transaction_count=?,extracted_charges_inr=?,reconciliation_difference_inr=?,reconciliation_status=? WHERE id=?", (totals["n"],extracted,difference,status,statement_id))
 
 def json_bytes(obj): return json.dumps(obj, ensure_ascii=False).encode()
@@ -1228,7 +1228,7 @@ class Handler(BaseHTTPRequestHandler):
                 expected = summary.get("expected_charges_inr")
                 extracted = round(sum(float(item["amount_inr"]) for item in items if item.get("kind") != "Card payment"), 2)
                 difference = round(extracted - expected, 2) if expected is not None else None
-                recon = "matched" if difference is not None and abs(difference) <= 1 else ("needs attention" if difference is not None else "unavailable")
+                recon = "matched" if difference == 0 else ("needs attention" if difference is not None else "unavailable")
                 with connect() as c:
                     c.execute("UPDATE statements SET statement_month=?,extraction_status=?,extraction_error='',transaction_count=?,expected_charges_inr=?,extracted_charges_inr=?,reconciliation_difference_inr=?,reconciliation_status=? WHERE id=?",
                               (summary.get("statement_month") or row["statement_month"],status,count,expected,extracted,difference,recon,sid))
@@ -1291,7 +1291,7 @@ class Handler(BaseHTTPRequestHandler):
                         status="error"; message=str(e)
                 expected=summary.get("expected_charges_inr")
                 difference=round(extracted-expected,2) if extracted is not None and expected is not None else None
-                recon="matched" if difference is not None and abs(difference)<=1 else ("needs attention" if difference is not None else "unavailable")
+                recon="matched" if difference == 0 else ("needs attention" if difference is not None else "unavailable")
                 with connect() as c: c.execute("UPDATE statements SET period=?,statement_month=?,extraction_status=?,extraction_error=?,transaction_count=?,expected_charges_inr=?,extracted_charges_inr=?,reconciliation_difference_inr=?,reconciliation_status=? WHERE id=?",(period,statement_month,status,message[:500] if status=="error" else "",count,expected,extracted,difference,recon,sid))
                 if count:
                     try: SEARCH_WORKERS.submit(process_statement_discoveries,sid)

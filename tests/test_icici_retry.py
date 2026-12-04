@@ -78,6 +78,14 @@ class IciciRetryTest(unittest.TestCase):
             statement = connection.execute("SELECT extraction_status,extraction_error,transaction_count FROM statements WHERE id=?",(self.statement_id,)).fetchone()
         self.assertEqual(tuple(statement), ("error","PDF unlock failed",0))
 
+    def test_one_paisa_difference_needs_attention(self):
+        rows = [{"date":"2026-11-01","description":"Test purchase","amount_inr":4999.99,"kind":"Purchase","person":"Me","allocation":"Needs review"}]
+        with patch.object(app, "extract_icici_pdf", return_value=(rows, 1, {"statement_month":"2026-11","expected_charges_inr":5000.00})):
+            status, response = self.request_retry()
+        self.assertEqual(status, 200)
+        self.assertEqual(response["reconciliation_status"], "needs attention")
+        self.assertEqual(response["reconciliation_difference_inr"], -0.01)
+
 
 if __name__ == "__main__":
     unittest.main()
