@@ -47,6 +47,7 @@ export type Statement = {
   statement_month?: string | null;
   uploaded_at: string;
   extraction_status?: string;
+  extraction_error?: string;
   transaction_count?: number;
   expected_charges_inr?: number | null;
   extracted_charges_inr?: number | null;

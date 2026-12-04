@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { AlertTriangle, ArrowUpRight, CheckCircle2, FileText, LoaderCircle, Plus, Upload } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, CheckCircle2, FileText, LoaderCircle, Plus, RotateCcw, Upload } from "lucide-react";
 import { toast } from "sonner";
 import type { Statement } from "@/lib/types";
 import { money, monthLabel } from "@/lib/utils";
@@ -48,6 +48,7 @@ export function StatementsPage() {
   const [period, setPeriod] = React.useState("");
   const [file, setFile] = React.useState<File | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [retryingId, setRetryingId] = React.useState<string | null>(null);
   const [error, setError] = React.useState("");
   const [filterBank, setFilterBank] = React.useState("all");
   const search = params.get("search") || "";
@@ -91,6 +92,20 @@ export function StatementsPage() {
     }
   }
 
+  async function retryExtraction(id: string) {
+    setRetryingId(id);
+    try {
+      const result = await api<{ transaction_count: number; reconciliation_status: string }>(`/api/statements/${encodeURIComponent(id)}/retry`, { method: "POST" });
+      await reload();
+      toast.success("Statement extracted", { description: `${result.transaction_count} transaction lines are ready for review.` });
+    } catch (reason) {
+      await reload();
+      toast.error("Extraction failed", { description: reason instanceof Error ? reason.message : "Please try again." });
+    } finally {
+      setRetryingId(null);
+    }
+  }
+
   return <>
     <PageHeading title="Statements" description="Keep statement PDFs alongside the structured transactions extracted for your analytics." actions={<Dialog open={open} onOpenChange={(value) => { setOpen(value); if (!value) resetForm(); }}>
       <DialogTrigger asChild><Button><Plus /> Upload statement</Button></DialogTrigger>
@@ -115,9 +130,9 @@ export function StatementsPage() {
         <TableCell><p className="font-medium">{item.bank}</p><p className="text-xs text-muted-foreground">{item.card_name || "Credit card"}</p></TableCell>
         <TableCell>{item.transaction_count ?? 0}</TableCell>
         <TableCell className="tabular-nums">{item.extracted_charges_inr == null ? "—" : money(item.extracted_charges_inr)}</TableCell>
-        <TableCell><StatusBadge statement={item} />{item.reconciliation_status === "needs attention" && <p className="mt-1 text-xs text-muted-foreground">Off by {money(Math.abs(Number(item.reconciliation_difference_inr || 0)))}</p>}</TableCell>
+        <TableCell><StatusBadge statement={item} />{item.reconciliation_status === "needs attention" && <p className="mt-1 text-xs text-muted-foreground">Off by {money(Math.abs(Number(item.reconciliation_difference_inr || 0)))}</p>}{item.extraction_error && <p className="mt-1 max-w-64 text-xs text-destructive">{item.extraction_error}</p>}</TableCell>
         <TableCell className="whitespace-nowrap text-muted-foreground">{new Date(item.uploaded_at).toLocaleDateString()}</TableCell>
-        <TableCell><div className="flex justify-end gap-1"><Button variant="outline" size="sm" asChild><a href={"/files/" + encodeURIComponent(item.id)} target="_blank" rel="noreferrer">PDF <ArrowUpRight /></a></Button><Button variant="ghost" size="sm" asChild><Link to={"/transactions?statement=" + encodeURIComponent(item.id) + "&include=all"}>Transactions <ArrowUpRight /></Link></Button></div></TableCell>
+        <TableCell><div className="flex justify-end gap-1">{item.bank === "ICICI" && ["error", "empty"].includes(item.extraction_status || "") && !item.transaction_count && <Button variant="outline" size="sm" disabled={retryingId !== null} onClick={() => void retryExtraction(item.id)}>{retryingId === item.id ? <LoaderCircle className="animate-spin" /> : <RotateCcw />} Retry extraction</Button>}<Button variant="outline" size="sm" asChild><a href={"/files/" + encodeURIComponent(item.id)} target="_blank" rel="noreferrer">PDF <ArrowUpRight /></a></Button><Button variant="ghost" size="sm" asChild><Link to={"/transactions?statement=" + encodeURIComponent(item.id) + "&include=all"}>Transactions <ArrowUpRight /></Link></Button></div></TableCell>
       </TableRow>) : <TableRow><TableCell colSpan={7} className="h-52 text-center"><div className="mx-auto max-w-sm"><div className="mx-auto mb-3 grid size-11 place-items-center rounded-xl bg-muted"><FileText className="size-5 text-muted-foreground" /></div><p className="font-medium">{loading ? "Loading statements…" : "No statements yet"}</p><p className="mt-1 text-sm text-muted-foreground">Upload your first PDF to create a structured transaction history.</p></div></TableCell></TableRow>}
     </TableBody></Table></div></Card>
   </>;

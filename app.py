@@ -113,7 +113,8 @@ def init_db(seed_merchants=True, bootstrap_admin=True):
         CREATE TABLE IF NOT EXISTS statements(
           id TEXT PRIMARY KEY, filename TEXT NOT NULL, bank TEXT NOT NULL, card_name TEXT NOT NULL DEFAULT '',
           period TEXT NOT NULL DEFAULT '', file_path TEXT NOT NULL, uploaded_at TEXT NOT NULL,
-          extraction_status TEXT NOT NULL DEFAULT 'manual', transaction_count INTEGER NOT NULL DEFAULT 0);
+          extraction_status TEXT NOT NULL DEFAULT 'manual', transaction_count INTEGER NOT NULL DEFAULT 0,
+          extraction_error TEXT NOT NULL DEFAULT '');
         CREATE TABLE IF NOT EXISTS transactions(
           id TEXT PRIMARY KEY, date TEXT NOT NULL, description TEXT NOT NULL, merchant_id TEXT,
           amount_inr REAL NOT NULL, original_amount REAL, currency TEXT NOT NULL DEFAULT 'INR',
@@ -177,6 +178,8 @@ def init_db(seed_merchants=True, bootstrap_admin=True):
             c.execute("ALTER TABLE statements ADD COLUMN extraction_status TEXT NOT NULL DEFAULT 'manual'")
         if "transaction_count" not in statement_columns:
             c.execute("ALTER TABLE statements ADD COLUMN transaction_count INTEGER NOT NULL DEFAULT 0")
+        if "extraction_error" not in statement_columns:
+            c.execute("ALTER TABLE statements ADD COLUMN extraction_error TEXT NOT NULL DEFAULT ''")
         for name, declaration in (("statement_month", "TEXT"), ("expected_charges_inr", "REAL"),
                                   ("extracted_charges_inr", "REAL"), ("reconciliation_difference_inr", "REAL"),
                                   ("reconciliation_status", "TEXT NOT NULL DEFAULT 'unavailable'")):
@@ -1037,7 +1040,7 @@ class Handler(BaseHTTPRequestHandler):
                 items.append(item)
             return self.send_json({"items":items,"counts":counts,"search_available":bool(os.environ.get("PARALLEL_API_KEY", "").strip())})
         if path == "/api/statements":
-            with connect() as c: rows=c.execute("SELECT id,filename,bank,card_name,period,statement_month,uploaded_at,extraction_status,transaction_count,expected_charges_inr,extracted_charges_inr,reconciliation_difference_inr,reconciliation_status FROM statements ORDER BY uploaded_at DESC").fetchall()
+            with connect() as c: rows=c.execute("SELECT id,filename,bank,card_name,period,statement_month,uploaded_at,extraction_status,extraction_error,transaction_count,expected_charges_inr,extracted_charges_inr,reconciliation_difference_inr,reconciliation_status FROM statements ORDER BY uploaded_at DESC").fetchall()
             return self.send_json([dict(r) for r in rows])
         if path == "/api/export":
             with connect() as c:
@@ -1201,6 +1204,43 @@ class Handler(BaseHTTPRequestHandler):
                 self.rematch_merchant(mid)
                 return self.send_json({"ok":True})
             except Exception as e: return self.send_json({"error":str(e)},400)
+        if re.fullmatch(r"/api/statements/[0-9a-fA-F-]{36}/retry", path):
+            sid = path.split("/")[-2]
+            with connect() as c:
+                row = c.execute("SELECT bank,period,statement_month,file_path,extraction_status,transaction_count FROM statements WHERE id=?", (sid,)).fetchone()
+                if not row: return self.send_json({"error":"Statement not found"},404)
+                if row["bank"].upper() != "ICICI" or row["extraction_status"] not in ("error", "empty") or row["transaction_count"]:
+                    return self.send_json({"error":"Only an ICICI statement with no extracted transactions can be retried"},409)
+                existing = c.execute("SELECT COUNT(*) FROM transactions WHERE statement_id=?", (sid,)).fetchone()[0]
+                if existing: return self.send_json({"error":"This statement already has transactions"},409)
+                changed = c.execute("UPDATE statements SET extraction_status='processing',extraction_error='' WHERE id=? AND extraction_status IN ('error','empty') AND transaction_count=0", (sid,))
+                if changed.rowcount != 1: return self.send_json({"error":"Statement is already being processed"},409)
+            summary = {}
+            try:
+                pdf_path = local_statement_path(row["file_path"])
+                items, pages, summary = extract_icici_pdf(pdf_path, period_hint=row["period"])
+                for item in items:
+                    item["statement_id"] = sid
+                    item["merchant_id"] = self.match_merchant(item.get("description", ""))
+                    self.save_transaction(item, False)
+                count = len(items)
+                status = "ready" if count else "empty"
+                expected = summary.get("expected_charges_inr")
+                extracted = round(sum(float(item["amount_inr"]) for item in items if item.get("kind") != "Card payment"), 2)
+                difference = round(extracted - expected, 2) if expected is not None else None
+                recon = "matched" if difference is not None and abs(difference) <= 1 else ("needs attention" if difference is not None else "unavailable")
+                with connect() as c:
+                    c.execute("UPDATE statements SET statement_month=?,extraction_status=?,extraction_error='',transaction_count=?,expected_charges_inr=?,extracted_charges_inr=?,reconciliation_difference_inr=?,reconciliation_status=? WHERE id=?",
+                              (summary.get("statement_month") or row["statement_month"],status,count,expected,extracted,difference,recon,sid))
+                if count:
+                    try: SEARCH_WORKERS.submit(process_statement_discoveries,sid)
+                    except RuntimeError: pass
+                return self.send_json({"ok":True,"id":sid,"extraction_status":status,"transaction_count":count,"pages":pages,"reconciliation_status":recon,"reconciliation_difference_inr":difference})
+            except Exception as exc:
+                with connect() as c:
+                    c.execute("DELETE FROM transactions WHERE statement_id=?", (sid,))
+                    c.execute("UPDATE statements SET extraction_status='error',extraction_error=?,transaction_count=0,extracted_charges_inr=NULL,reconciliation_difference_inr=NULL,reconciliation_status='unavailable' WHERE id=?", (str(exc)[:500],sid))
+                return self.send_json({"error":str(exc),"extraction_status":"error"},500)
         if path == "/api/statements":
             try:
                 d=json.loads(self.body()); filename=Path(d["filename"]).name
@@ -1252,7 +1292,7 @@ class Handler(BaseHTTPRequestHandler):
                 expected=summary.get("expected_charges_inr")
                 difference=round(extracted-expected,2) if extracted is not None and expected is not None else None
                 recon="matched" if difference is not None and abs(difference)<=1 else ("needs attention" if difference is not None else "unavailable")
-                with connect() as c: c.execute("UPDATE statements SET period=?,statement_month=?,extraction_status=?,transaction_count=?,expected_charges_inr=?,extracted_charges_inr=?,reconciliation_difference_inr=?,reconciliation_status=? WHERE id=?",(period,statement_month,status,count,expected,extracted,difference,recon,sid))
+                with connect() as c: c.execute("UPDATE statements SET period=?,statement_month=?,extraction_status=?,extraction_error=?,transaction_count=?,expected_charges_inr=?,extracted_charges_inr=?,reconciliation_difference_inr=?,reconciliation_status=? WHERE id=?",(period,statement_month,status,message[:500] if status=="error" else "",count,expected,extracted,difference,recon,sid))
                 if count:
                     try: SEARCH_WORKERS.submit(process_statement_discoveries,sid)
                     except RuntimeError: pass
@@ -1292,7 +1332,7 @@ class Handler(BaseHTTPRequestHandler):
         merchant_id=d.get("merchant_id") or None
         with connect() as c:
             old_statement_id = None
-            old_source = (None, None, None, None)
+            old_source = (None, None, None, None, None)
             if update:
                 previous = c.execute("SELECT statement_id,source_page,source_bbox,ocr_confidence,ocr_amount_confidence,ocr_amount_match FROM transactions WHERE id=?", (d["id"],)).fetchone()
                 if not previous: raise ValueError("Transaction not found")
