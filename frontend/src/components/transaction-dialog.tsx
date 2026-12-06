@@ -13,7 +13,8 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 
 const categories = ["Uncategorised", "Groceries", "Dining", "Transport", "Shopping", "Utilities", "Travel", "Health", "Entertainment", "Fees & interest", "Other"];
 const kinds = ["Purchase", "Refund", "Card payment", "Fee", "Interest", "Other"];
-const allocations = ["Needs review", "Shared", "Wife personal", "Your personal", "Card payment", "Custom"];
+const allocations = ["Needs review", "Shared", "Wife personal", "Your personal", "No action", "Custom"];
+const paymentAllocations = ["Needs review", "No action", "Card payment"];
 
 type Draft = {
   id?: string;
@@ -104,7 +105,7 @@ export function TransactionDialog({
   function changeKind(kind: string) {
     patch({
       kind,
-      allocation: kind === "Card payment" ? "Card payment" : draft.allocation === "Card payment" ? "Needs review" : draft.allocation,
+      allocation: kind === "Card payment" ? "Needs review" : draft.allocation === "Card payment" ? "Needs review" : draft.allocation,
     });
   }
 
@@ -165,13 +166,13 @@ export function TransactionDialog({
             <div className="space-y-2"><Label>Original currency</Label><Select value={draft.currency} onValueChange={(value) => patch({ currency: value })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["INR", "USD", "EUR", "GBP", "AED", "SGD", "DKK", "Other"].map((currency) => <SelectItem key={currency} value={currency}>{currency}</SelectItem>)}</SelectContent></Select></div>
             <div className="space-y-2"><Label>Made by</Label><Select value={draft.person} onValueChange={(value) => patch({ person: value })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["Unknown", "Me", "Wife"].map((person) => <SelectItem key={person} value={person}>{person}</SelectItem>)}</SelectContent></Select></div>
             <div className="space-y-2"><Label>Source statement</Label><Select value={draft.statement_id || "manual"} onValueChange={(value) => patch({ statement_id: value === "manual" ? "" : value })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="manual">Manual / no statement</SelectItem>{statements.map((statement) => <SelectItem key={statement.id} value={statement.id}>{statement.bank} · {statement.statement_month || statement.period}</SelectItem>)}</SelectContent></Select></div>
-            <div className="space-y-2"><Label>Allocation</Label><Select value={draft.kind === "Card payment" ? "Card payment" : draft.allocation} onValueChange={(value) => patch({ allocation: value })} disabled={draft.kind === "Card payment"}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{allocations.map((allocation) => <SelectItem key={allocation} value={allocation}>{allocation}</SelectItem>)}</SelectContent></Select></div>
+            <div className="space-y-2"><Label>Allocation</Label><Select value={draft.allocation} onValueChange={(value) => patch({ allocation: value })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{(draft.kind === "Card payment" ? paymentAllocations : allocations).map((allocation) => <SelectItem key={allocation} value={allocation}>{allocation}</SelectItem>)}</SelectContent></Select></div>
             {draft.allocation === "Custom" && draft.kind !== "Card payment" && <div className="space-y-2"><Label htmlFor="tx-share">Wife’s share (%)</Label><Input id="tx-share" type="number" min="0" max="100" step="0.1" value={draft.share_percent} onChange={(e) => patch({ share_percent: e.target.value })} /></div>}
             <div className="space-y-2"><Label>Paid via</Label><Select value={draft.payment_method} onValueChange={(value) => patch({ payment_method: value })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["Credit card", "Cash", "Savings account", "Other"].map((method) => <SelectItem key={method} value={method}>{method}</SelectItem>)}</SelectContent></Select></div>
             <div className="space-y-2 sm:col-span-2"><Label htmlFor="tx-notes">Notes</Label><Textarea id="tx-notes" rows={2} placeholder="Optional context" value={draft.notes} onChange={(e) => patch({ notes: e.target.value })} /></div>
           </div>
           <Alert className="text-xs">
-            <AlertDescription>Shared adds 50% to what your wife owes. Her personal adds 100%; your personal adds 0%. Refunds reduce the balance.</AlertDescription>
+            <AlertDescription>Shared adds 50% to what your wife owes. Her personal adds 100%; your personal adds 0%. No action records a reviewed line with no allocation. Refunds reduce the balance.</AlertDescription>
           </Alert>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>

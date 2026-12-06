@@ -19,6 +19,7 @@ function allocationBadge(allocation: string) {
   if (allocation === "Shared") return <Badge variant="info">Shared · 50%</Badge>;
   if (allocation === "Wife personal") return <Badge variant="secondary">Wife · 100%</Badge>;
   if (allocation === "Your personal") return <Badge variant="outline">Yours · 0%</Badge>;
+  if (allocation === "No action") return <Badge variant="outline">No action</Badge>;
   if (allocation === "Card payment") return <Badge variant="secondary">Card payment</Badge>;
   return <Badge variant="outline">{allocation}</Badge>;
 }

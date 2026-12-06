@@ -1176,7 +1176,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 d=json.loads(self.body()); items=d.get("items",[])
                 if not items or len(items)>500: raise ValueError("Choose between 1 and 500 transactions")
-                allowed={"Needs review":0,"Shared":50,"Wife personal":100,"Your personal":0,"Card payment":0,"Custom":None}
+                allowed={"Needs review":0,"Shared":50,"Wife personal":100,"Your personal":0,"No action":0,"Card payment":0,"Custom":None}
                 now=datetime.datetime.now().isoformat(timespec="seconds")
                 with connect() as c:
                     rows={r["id"]:r for r in c.execute("SELECT id,kind,allocation,share_percent,amount_inr FROM transactions WHERE id IN ({})".format(",".join("?" for _ in items)),[x.get("id") for x in items]).fetchall()}
@@ -1186,7 +1186,7 @@ class Handler(BaseHTTPRequestHandler):
                         tid=item.get("id"); row=rows[tid]
                         allocation=item.get("allocation")
                         if allocation not in allowed: raise ValueError("Choose a supported allocation")
-                        if row["kind"]=="Card payment" and allocation!="Card payment": raise ValueError("Card payment lines cannot be assigned as expenses")
+                        if row["kind"]=="Card payment" and allocation not in ("Card payment","Needs review","No action"): raise ValueError("Card payment lines cannot be assigned as expenses")
                         if row["kind"]!="Card payment" and allocation=="Card payment": raise ValueError("Only card payment lines can be marked as payments")
                         pct=float(item.get("share_percent",0)) if allocation=="Custom" else allowed[allocation]
                         c.execute("UPDATE transactions SET allocation=?,share_percent=? WHERE id=?",(allocation,pct,tid))
@@ -1326,7 +1326,10 @@ class Handler(BaseHTTPRequestHandler):
         if not date or not d.get("description","").strip(): raise ValueError("Date and description are required")
         if kind=="Refund" and amount>0: amount=-amount
         if kind!="Refund" and amount<0: amount=abs(amount)
-        allocation=d.get("allocation","Needs review"); presets={"Needs review":0,"Shared":50,"Wife personal":100,"Your personal":0,"Custom":float(d.get("share_percent",0)),"Card payment":0}
+        allocation=d.get("allocation","Needs review"); presets={"Needs review":0,"Shared":50,"Wife personal":100,"Your personal":0,"No action":0,"Custom":float(d.get("share_percent",0)),"Card payment":0}
+        if allocation not in presets: raise ValueError("Choose a supported allocation")
+        if kind=="Card payment" and allocation not in ("Card payment","Needs review","No action"): raise ValueError("Card payment lines cannot be assigned as expenses")
+        if kind!="Card payment" and allocation=="Card payment": raise ValueError("Only card payment lines can be marked as payments")
         pct=float(d.get("share_percent",presets.get(allocation,0)))
         if allocation in presets and allocation!="Custom": pct=presets[allocation]
         merchant_id=d.get("merchant_id") or None

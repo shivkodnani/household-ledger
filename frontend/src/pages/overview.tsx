@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { ArrowDownLeft, ArrowUpRight, Banknote, CalendarDays, Check, ChevronDown, CircleAlert, CreditCard, Minus, Plus, ReceiptText, Wallet, X } from "lucide-react";
 import type { Transaction } from "@/lib/types";
 import { money, monthLabel } from "@/lib/utils";
+import { needsReview, statementMonth } from "@/lib/review";
 import { useLedger } from "@/lib/ledger";
 import { PageHeading } from "@/components/page-heading";
 import { TransactionsTable } from "@/components/transactions-table";
@@ -37,15 +38,17 @@ function Metric({
   detail,
   icon: Icon,
   tone,
+  to,
 }: {
   label: string;
   value: string;
   detail: string;
   icon: React.ComponentType<{ className?: string }>;
   tone?: "warning" | "muted";
+  to?: string;
 }) {
-  return (
-    <Card className="transition-shadow duration-200 hover:shadow-md">
+  const card = (
+    <Card className="h-full transition-shadow duration-200 hover:shadow-md">
       <CardContent className="p-5">
         <div className="flex items-start justify-between gap-2">
           <p className="text-sm font-medium text-muted-foreground">{label}</p>
@@ -58,6 +61,7 @@ function Metric({
       </CardContent>
     </Card>
   );
+  return to ? <Link to={to} aria-label={`View ${value} ${label.toLowerCase()} transactions`} className="block rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring">{card}</Link> : card;
 }
 
 export function OverviewPage() {
@@ -90,12 +94,16 @@ export function OverviewPage() {
   }, [availableMonths, statements]);
 
   const selectedMonths = months.filter((month) => availableMonths.includes(month));
-  const monthTransactions = transactions.filter((item) => selectedMonths.includes(item.statement_month || item.date?.slice(0, 7) || ""));
+  const monthTransactions = transactions.filter((item) => selectedMonths.includes(statementMonth(item)));
   const banks = [...new Set(monthTransactions.map((item) => item.bank).filter(Boolean) as string[])].sort();
   const cards = [...new Set(monthTransactions.filter((item) => bank === "all" || item.bank === bank).map((item) => item.card_name).filter(Boolean) as string[])].sort();
   const scoped = monthTransactions.filter((item) => (bank === "all" || item.bank === bank) && (card === "all" || item.card_name === card));
   const owed = scoped.reduce((sum, item) => sum + Number(item.owed_inr || 0), 0);
-  const pending = scoped.filter((item) => item.allocation === "Needs review" || item.ocr_amount_match === 0);
+  const pending = scoped.filter(needsReview);
+  const reviewParams = new URLSearchParams({ include: "review", months: selectedMonths.join(",") });
+  if (bank !== "all") reviewParams.set("bank", bank);
+  if (card !== "all") reviewParams.set("card", card);
+  const reviewLink = "/transactions?" + reviewParams.toString();
   const reviewed = scoped.filter((item) => item.allocation !== "Needs review");
   const purchases = scoped.filter((item) => item.kind === "Purchase");
   const refunds = scoped.filter((item) => item.kind === "Refund");
@@ -202,7 +210,7 @@ export function OverviewPage() {
 
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Metric label="Wife owes you" value={money(owed)} detail="Based on saved allocations in selected months" icon={Wallet} />
-        <Metric label="Needs review" value={String(pending.length)} detail={pending.length ? "Transactions waiting for your decision" : "You’re all caught up"} icon={CircleAlert} tone={pending.length ? "warning" : "muted"} />
+        <Metric label="Needs review" value={String(pending.length)} detail={pending.length ? "Allocations or INR amounts need review" : "You’re all caught up"} icon={CircleAlert} tone={pending.length ? "warning" : "muted"} to={reviewLink} />
         <Metric label="Purchase volume" value={money(amountOf(purchases))} detail={purchases.length + " purchase line items recorded"} icon={CreditCard} />
         <Metric label="Refunds" value={money(refunds.reduce((sum, item) => sum + Math.abs(Number(item.amount_inr || 0)), 0))} detail={refunds.length + " refund line items"} icon={ArrowDownLeft} />
       </section>

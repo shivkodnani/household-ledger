@@ -4,7 +4,8 @@ import { Check, ChevronDown, Eye, FileText, LoaderCircle, PencilLine, Plus, Rota
 import { toast } from "sonner";
 import { useLedger } from "@/lib/ledger";
 import type { Transaction } from "@/lib/types";
-import { money, shortDate } from "@/lib/utils";
+import { money, monthLabel, shortDate } from "@/lib/utils";
+import { needsReview, statementMonth } from "@/lib/review";
 import { PageHeading } from "@/components/page-heading";
 import { TransactionDialog } from "@/components/transaction-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -20,21 +21,18 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/react
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
 
 type PreviousAllocation = { id: string; allocation: string; share_percent: number };
-const allocationOptions = ["Shared", "Wife personal", "Your personal", "Needs review"];
-
-function AllocationBadge({ value }: { value: string }) {
-  const variant = value === "Needs review" ? "warning" : value === "Shared" ? "info" : value === "Wife personal" ? "secondary" : "outline";
-  const label = value === "Wife personal" ? "Wife · 100%" : value === "Your personal" ? "Yours · 0%" : value === "Shared" ? "Shared · 50%" : value;
-  return <Badge variant={variant}>{label}</Badge>;
-}
+const allocationOptions = ["Shared", "Wife personal", "Your personal", "No action", "Needs review"];
+const paymentAllocationOptions = ["Needs review", "No action", "Card payment"];
 
 export function TransactionsPage() {
   const { transactions, statements, api, applyAllocation, reload, loading } = useLedger();
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = React.useState(params.get("search") || "");
-  const [status, setStatus] = React.useState(params.get("include") === "all" ? "all" : "review");
+  const [status, setStatus] = React.useState(params.get("include") || "review");
   const [kind, setKind] = React.useState("all");
-  const [bank, setBank] = React.useState("all");
+  const [bank, setBank] = React.useState(params.get("bank") || "all");
+  const [card, setCard] = React.useState(params.get("card") || "all");
+  const [months, setMonths] = React.useState<string[] | null>(() => params.has("months") ? (params.get("months") || "").split(",").filter(Boolean) : null);
   const [statement, setStatement] = React.useState(params.get("statement") || "all");
   const [selected, setSelected] = React.useState<string[]>([]);
   const [undo, setUndo] = React.useState<PreviousAllocation[] | null>(null);
@@ -44,31 +42,41 @@ export function TransactionsPage() {
   const [snapshot, setSnapshot] = React.useState<Transaction | null>(null);
   const [otherLinesOpen, setOtherLinesOpen] = React.useState(false);
 
-  React.useEffect(() => {
-    setSearch(params.get("search") || "");
-    if (params.get("include") === "all") setStatus("all");
-    if (params.get("statement")) setStatement(params.get("statement") || "all");
-  }, [params]);
+  const searchParam = params.get("search") || "";
+  const includeParam = params.get("include") || "review";
+  const bankParam = params.get("bank") || "all";
+  const cardParam = params.get("card") || "all";
+  const statementParam = params.get("statement") || "all";
+  const monthsParam = params.get("months");
+  React.useEffect(() => setSearch(searchParam), [searchParam]);
+  React.useEffect(() => setStatus(includeParam), [includeParam]);
+  React.useEffect(() => setBank(bankParam), [bankParam]);
+  React.useEffect(() => setCard(cardParam), [cardParam]);
+  React.useEffect(() => setStatement(statementParam), [statementParam]);
+  React.useEffect(() => setMonths(monthsParam === null ? null : monthsParam.split(",").filter(Boolean)), [monthsParam]);
 
   const visible = React.useMemo(() => transactions.filter((item) => {
-    if (status === "review" && item.allocation !== "Needs review" && item.ocr_amount_match !== 0) return false;
-    if (status === "allocated" && item.allocation === "Needs review") return false;
+    if (status === "review" && !needsReview(item)) return false;
+    if (status === "allocated" && needsReview(item)) return false;
+    if (months && !months.includes(statementMonth(item))) return false;
     if (kind !== "all" && item.kind !== kind) return false;
     if (bank !== "all" && item.bank !== bank) return false;
+    if (card !== "all" && item.card_name !== card) return false;
     if (statement !== "all" && item.statement_id !== statement) return false;
     const query = search.trim().toLowerCase();
     if (query && ![item.description, item.merchant, item.category, item.bank, item.card_name, item.person].some((part) => String(part || "").toLowerCase().includes(query))) return false;
     return true;
-  }), [transactions, status, kind, bank, statement, search]);
+  }), [transactions, status, months, kind, bank, card, statement, search]);
   const purchases = visible.filter((item) => item.kind === "Purchase");
   const otherLines = visible.filter((item) => item.kind !== "Purchase");
   const focusedLineIsOther = visible.some((item) => item.id === params.get("focus") && item.kind !== "Purchase");
   const banks = [...new Set(transactions.map((item) => item.bank).filter(Boolean) as string[])].sort();
+  const cards = [...new Set(transactions.filter((item) => bank === "all" || item.bank === bank).map((item) => item.card_name).filter(Boolean) as string[])].sort();
   const statementName = statements.find((row) => row.id === statement);
 
   React.useEffect(() => {
-    if (focusedLineIsOther) setOtherLinesOpen(true);
-  }, [focusedLineIsOther]);
+    if (focusedLineIsOther || (status === "review" && otherLines.length > 0)) setOtherLinesOpen(true);
+  }, [focusedLineIsOther, status, otherLines.length]);
 
   React.useEffect(() => {
     const focusId = params.get("focus");
@@ -101,6 +109,7 @@ export function TransactionsPage() {
       if (key === "s") void assign([id], "Shared");
       if (key === "w") void assign([id], "Wife personal");
       if (key === "m") void assign([id], "Your personal");
+      if (key === "n") void assign([id], "No action");
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -120,8 +129,8 @@ export function TransactionsPage() {
   }
   async function assign(ids: string[], allocation: string) {
     const items = ids.map((id) => transactions.find((item) => item.id === id)).filter(Boolean) as Transaction[];
-    const allowed = items.filter((item) => item.kind !== "Card payment");
-    if (allowed.length !== items.length) toast.message("Card payment lines stay grouped as payments.");
+    const allowed = items.filter((item) => item.kind !== "Card payment" || allocation === "No action" || allocation === "Needs review");
+    if (allowed.length !== items.length) toast.message("Use No action for card payments.");
     if (!allowed.length) return;
     setUndo(allowed.map((item) => ({ id: item.id, allocation: item.allocation, share_percent: item.share_percent })));
     await applyAllocation(allowed.map((item) => item.id), allocation);
@@ -161,12 +170,10 @@ export function TransactionsPage() {
         <TableCell className="whitespace-nowrap text-muted-foreground">{shortDate(item.date)}</TableCell>
         <TableCell className="text-muted-foreground">{item.person === "Unknown" ? "—" : item.person}</TableCell>
         <TableCell className="min-w-44">
-          {item.kind === "Card payment" ? <AllocationBadge value="Card payment" /> : (
-            <Select value={item.allocation} onValueChange={(value) => void assign([item.id], value)}>
-              <SelectTrigger className="h-8 border-transparent bg-transparent px-2 shadow-none hover:border-input hover:bg-background"><SelectValue /></SelectTrigger>
-              <SelectContent>{allocationOptions.map((option) => <SelectItem key={option} value={option}>{option}</SelectItem>)}</SelectContent>
-            </Select>
-          )}
+          <Select value={item.allocation} onValueChange={(value) => void assign([item.id], value)}>
+            <SelectTrigger aria-label={`Allocation for ${item.merchant || item.description}`} className="h-8 border-transparent bg-transparent px-2 shadow-none hover:border-input hover:bg-background"><SelectValue /></SelectTrigger>
+            <SelectContent>{(item.kind === "Card payment" ? paymentAllocationOptions : allocationOptions).map((option) => <SelectItem key={option} value={option}>{option}</SelectItem>)}</SelectContent>
+          </Select>
         </TableCell>
         <TableCell className="whitespace-nowrap text-right font-medium tabular-nums">{money(item.amount_inr)}</TableCell>
         <TableCell className="whitespace-nowrap text-right font-medium tabular-nums">{money(item.owed_inr)}</TableCell>
@@ -189,23 +196,25 @@ export function TransactionsPage() {
     <Card className="mb-4">
       <CardContent className="flex flex-col gap-3 p-3 sm:flex-row sm:flex-wrap sm:items-center sm:p-4">
         <div className="relative min-w-52 flex-1"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search merchant, description…" className="pl-9" /></div>
-        <Select value={status} onValueChange={(value) => { setStatus(value); setParams(value === "all" ? { include: "all" } : {}); }}><SelectTrigger className="w-full sm:w-40"><SlidersHorizontal className="mr-2 size-4" /><SelectValue /></SelectTrigger><SelectContent><SelectItem value="review">Needs review</SelectItem><SelectItem value="all">All transactions</SelectItem><SelectItem value="allocated">Allocated</SelectItem></SelectContent></Select>
+        <Select value={status} onValueChange={(value) => { setStatus(value); setParams((current) => { const next = new URLSearchParams(current); next.set("include", value); return next; }); }}><SelectTrigger className="w-full sm:w-40"><SlidersHorizontal className="mr-2 size-4" /><SelectValue /></SelectTrigger><SelectContent><SelectItem value="review">Needs review</SelectItem><SelectItem value="all">All transactions</SelectItem><SelectItem value="allocated">Allocated</SelectItem></SelectContent></Select>
         <Select value={kind} onValueChange={setKind}><SelectTrigger className="w-full sm:w-40"><SelectValue placeholder="All types" /></SelectTrigger><SelectContent><SelectItem value="all">All types</SelectItem>{[...new Set(transactions.map((item) => item.kind))].map((value) => <SelectItem key={value} value={value}>{value}</SelectItem>)}</SelectContent></Select>
-        <Select value={bank} onValueChange={setBank}><SelectTrigger className="w-full sm:w-40"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All banks</SelectItem>{banks.map((value) => <SelectItem key={value} value={value}>{value}</SelectItem>)}</SelectContent></Select>
+        <Select value={bank} onValueChange={(value) => { setBank(value); setCard("all"); }}><SelectTrigger className="w-full sm:w-40"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All banks</SelectItem>{banks.map((value) => <SelectItem key={value} value={value}>{value}</SelectItem>)}</SelectContent></Select>
+        <Select value={card} onValueChange={setCard}><SelectTrigger className="w-full sm:w-40"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">All cards</SelectItem>{cards.map((value) => <SelectItem key={value} value={value}>{value}</SelectItem>)}</SelectContent></Select>
         <Select value={statement} onValueChange={setStatement}><SelectTrigger className="w-full sm:w-52"><SelectValue placeholder="All statements" /></SelectTrigger><SelectContent><SelectItem value="all">All statements</SelectItem>{statements.map((row) => <SelectItem key={row.id} value={row.id}>{row.bank} · {row.statement_month || row.period}</SelectItem>)}</SelectContent></Select>
         <span className="px-1 text-xs text-muted-foreground">{visible.length} lines</span>
       </CardContent>
     </Card>
+    {months !== null && <Alert className="mb-4"><FileText className="size-4" /><AlertTitle>Reviewing selected statement months</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-2"><span>{months.length ? months.map(monthLabel).join(", ") : "No months selected"}{bank !== "all" ? ` · ${bank}` : ""}{card !== "all" ? ` · ${card}` : ""}</span><Button variant="ghost" size="sm" onClick={() => { setMonths(null); setBank("all"); setCard("all"); setParams((current) => { const next = new URLSearchParams(current); next.delete("months"); next.delete("bank"); next.delete("card"); return next; }); }}>Clear home selection</Button></AlertDescription></Alert>}
     {undo && <Alert className="mb-4"><RotateCcw className="size-4" /><AlertTitle>Allocation updated</AlertTitle><AlertDescription className="flex flex-wrap items-center justify-between gap-2"><span>You can restore the previous allocation for those line items.</span><Button variant="outline" size="sm" onClick={() => void restore()} disabled={busy}>{busy ? <LoaderCircle className="animate-spin" /> : <RotateCcw />} Undo</Button></AlertDescription></Alert>}
     {selected.length > 0 && <div className="sticky top-[72px] z-20 mb-3 flex flex-wrap items-center gap-2 rounded-lg border bg-popover/95 p-3 shadow-md backdrop-blur">
       <span className="mr-2 text-sm font-medium">{selected.length} selected</span>
-      {allocationOptions.slice(0, 3).map((option) => <Button key={option} size="sm" variant={option === "Shared" ? "default" : "outline"} onClick={() => void assign(selected, option)}><Check />{option}</Button>)}
+      {allocationOptions.slice(0, 4).map((option) => <Button key={option} size="sm" variant={option === "Shared" ? "default" : "outline"} onClick={() => void assign(selected, option)}><Check />{option}</Button>)}
       <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setSelected([])}>Clear selection</Button>
     </div>}
     <Card className="overflow-hidden">
       <div className="overflow-x-auto">
         <Table className="min-w-[1080px]"><TableHeader><TableRow><TableHead className="w-10"><Checkbox checked={visible.length > 0 && visible.every((item) => selected.includes(item.id))} onCheckedChange={toggleAll} aria-label="Select all visible line items" /></TableHead><TableHead>Merchant / statement details</TableHead><TableHead>Date</TableHead><TableHead>Made by</TableHead><TableHead>Allocation</TableHead><TableHead className="text-right">Amount</TableHead><TableHead className="text-right">Wife owes</TableHead><TableHead className="w-20" /></TableRow></TableHeader>
-          <TableBody>{renderRows(purchases, otherLines.length ? "No purchase lines match these filters." : "No line items match these filters.")}</TableBody>
+          {(purchases.length > 0 || otherLines.length === 0) && <TableBody>{renderRows(purchases)}</TableBody>}
           {otherLines.length > 0 && (
             <Collapsible
               render={<tbody className="[&_tr:last-child]:border-0" />}
@@ -244,7 +253,7 @@ export function TransactionsPage() {
         </Table>
       </div>
     </Card>
-    <p className="mt-3 text-xs text-muted-foreground">Shared assigns 50%, wife personal assigns 100%, and your personal assigns 0%. Refunds reduce the same allocated balance. Keyboard: ↑ / ↓ move, S shared, W wife, M yours.</p>
+    <p className="mt-3 text-xs text-muted-foreground">Shared assigns 50%, wife personal assigns 100%, and your personal assigns 0%. No action clears review with no allocation. Refunds reduce the same allocated balance. Keyboard: ↑ / ↓ move, S shared, W wife, M yours, N no action.</p>
     <TransactionDialog open={!!edit} onOpenChange={(open) => !open && setEdit(null)} transaction={edit} onSaved={() => setEdit(null)} />
     <TransactionDialog open={addOpen} onOpenChange={setAddOpen} />
     <Dialog open={!!snapshot} onOpenChange={(open) => !open && setSnapshot(null)}>
